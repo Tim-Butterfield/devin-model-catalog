@@ -45,7 +45,8 @@ then recommends a primary model and a backup.
 ### Download a release
 
 Each tagged release publishes a binary for every supported platform, plus a
-`SHA256SUMS` file, on the repository's GitHub releases page:
+`SHA256SUMS` file, on the repository's
+[GitHub releases page](https://github.com/Tim-Butterfield/devin-model-catalog/releases):
 
 | Platform | Asset |
 |---|---|
@@ -134,17 +135,19 @@ optional browser runtime has no build for Linux arm64 or Windows arm64 (see
 ```sh
 devmodels datasets refresh     # read the datasets Devin currently publishes
 devmodels datasets             # list them with short ids
-devmodels use-dataset 2        # select yours by id
+devmodels use-dataset 2        # select yours: use the id from your list, not this one
 devmodels refresh              # load its catalog and every evidence source
 devmodels status               # confirm the data is usable
 ```
 
 ```
 ID  DATASET                      MODEL ROWS  SELECTABLE  SELECTED
-1   Self-serve                   232         yes
-2   Enterprise (ACUs)            216         yes         *
-3   Legacy enterprise (credits)  203         yes
+1   Self-serve                   305         yes
+2   Enterprise (ACUs)            305         yes         *
+3   Legacy enterprise (credits)  259         yes
 ```
+
+(Row counts as published on 2026-12-16.)
 
 The ids are short-lived handles, renumbered `1..N` every time you refresh the
 inventory. Your selection is stored by the dataset's structural identity, so
@@ -173,6 +176,114 @@ disagree, and `—` a missing value. Choose a context with `--context` or
 `--prefer-context` to resolve ambiguity. Add `--json` to data commands for
 machine-readable output.
 
+### What the output looks like
+
+Captured on 2026-12-16 against the Self-serve dataset; the legend and the
+trailing notes are trimmed. Values change with every refresh, so treat these
+as a picture of the format, not as current scores or prices.
+
+The query above:
+
+```
+Dataset: Self-serve (catalog refreshed 2026-12-16T14:42:16Z)
+9 eligible of 305 models (305 matched filters, 296 excluded by criteria);
+  showing 5
+
+RANK  MODEL           UID                   [1]         [2]         [3]
+1     Claude Opus 4.… claude-opus-4-7-max   83.471074*  —           25
+2     Gemini 3.5 Fla… gemini-3-5-flash-high 79.338843*  —           9
+3     GLM-5.2 Max     glm-5-2-max           78.7*       —           4.4
+4     DeepSeek V4 Pr… deepseek-v4-pro-max   77.639752*  —           3.96
+5     GPT-5.4 High T… gpt-5-4-high          76.859504*  —           15
+
+[1] SWE_BENCH_VERIFIED
+[2] BFCL_OVERALL_ACCURACY
+[3] DEVIN_OUTPUT_PRICE_USD_PER_MTOK
+
+Ambiguous (no single value selected):
+  swe_bench_verified: 1 models, peer contexts epoch_ai_eval — one context
+    publishes different values; inspect the peers with `devmodels model <uid>`
+
+Excluded:
+  296 models: swe_bench_verified gte 75 (missing)
+```
+
+Every SWE-bench value is marked `*`: it comes from Epoch AI's own evaluation,
+not from Devin. No model has a BFCL value (`—`), and because that criterion
+was given with `--where-or-missing`, none is excluded for it. The 296 models
+with no SWE-bench value at all are excluded and counted, not ranked as zero.
+
+One model, with a value of each kind — published by Devin, measured
+elsewhere, ambiguous and missing — from
+`devmodels model claude-sonnet-4-6 --detail compact` (two of its four price
+lines shown):
+
+```
+Claude Sonnet 4.6 (claude-sonnet-4-6)
+Provider: ANTHROPIC  Base: Claude Sonnet 4.6
+Effort: -  Serving: standard  Context variant: standard
+Dataset: Self-serve
+
+  devin_input_price_usd_per_mtok
+      3 USD per 1M tokens
+      devin_published · devin
+  devin_output_price_usd_per_mtok
+      15 USD per 1M tokens
+      devin_published · devin
+  swe_bench_verified
+      75.206612 percent
+      epoch_ai_eval · epoch
+      proxy
+  terminal_bench
+      53.4..53.426966? percent — ambiguous
+      contexts: harness_simplai_agent
+      source: epoch
+
+No evidence: devin_legacy_credits,
+  devin_long_context_cache_read_price_usd_per_mtok,
+  devin_long_context_cache_write_price_usd_per_mtok,
+  devin_long_context_input_price_usd_per_mtok,
+  devin_long_context_output_price_usd_per_mtok,
+  devin_long_context_threshold_tokens, bfcl_overall_accuracy, deepswe,
+  frontiercode
+caveat: terminal_bench has 2 equally ranked observations that disagree
+  (harness_simplai_agent), so no single value is selected
+caveat: no benchmark value for this model was measured with Devin; every
+  benchmark value is a proxy from another harness or a direct evaluation
+```
+
+The Terminal-Bench harness published two different scores for this model, so
+the catalog shows the range and picks neither. If a refresh fails, the command
+exits with code `4`, names the source and the reason, and keeps that source's
+previous data; `devmodels status` then shows, for each source, its last
+attempt, that attempt's outcome and its last success.
+
+## Verify it yourself
+
+The test suite needs no account, token or credentials, and after one dependency
+download it needs no network: every Devin, Epoch AI and BFCL document it reads
+is synthesized in the published shape by `internal/testfixtures`.
+
+```sh
+git clone https://github.com/Tim-Butterfield/devin-model-catalog
+cd devin-model-catalog
+go mod download   # the only step that uses the network
+go test ./...
+```
+
+Two tests carry the whole workflow end to end on those fixtures:
+
+- `TestWorkflowJSONAndSharedService` (`internal/cli/cli_test.go`) runs the CLI
+  through `datasets refresh`, `use-dataset`, `refresh` and `query`, and checks
+  that the CLI's JSON answer is identical to the service's answer for the same
+  request.
+- `TestQueryMatchesTheService` (`internal/mcpserver/mcpserver_test.go`) sends
+  the same request as an MCP `query_models` call, at every `detail` level, and
+  checks that the MCP answer is identical to the service's.
+
+Together they show that the shell and an agent get the same answer from the
+same data.
+
 ## Using it from an agent (MCP)
 
 `devmodels mcp` serves the Model Context Protocol over stdio. For example, in a
@@ -198,6 +309,11 @@ Tools:
 
 The tools are read-only. Refreshing is a CLI action. The same guidance is
 available from a shell with `devmodels agents-md`.
+
+The server runs on your machine and opens the same SQLite database as the CLI.
+On first start it creates that database, and its folder, if they do not exist
+yet, and it migrates an older database to the current schema, so its first
+launch writes to disk even though no tool ever changes catalog data.
 
 ### A Devin skill for choosing a model
 
@@ -266,7 +382,7 @@ for a leaderboard, which covers a far wider field than any one Devin dataset.
 
 | Source | Provides | Basis |
 |---|---|---|
-| Devin models documentation | Datasets; catalog models; token prices, long-context pricing and recommended flag (token-priced datasets); credit costs and recommended flag (legacy credits dataset) | The page's Markdown alternate, listed in the site's `llms.txt` |
+| Devin models documentation | Datasets; catalog models; token prices, long-context pricing and recommended flag (token-priced datasets); credit costs and recommended flag (legacy credits dataset) | The public models page, read from the page source its HTML embeds |
 | Epoch AI benchmarking data | SWE-bench Verified, DeepSWE, Terminal-Bench, FrontierCode, with effort and harness | Public bulk download, Creative Commons Attribution 4.0 |
 | Berkeley Function-Calling Leaderboard | Overall tool-calling accuracy by evaluation mode | Data file in the project's public Apache-2.0 repository |
 
@@ -317,9 +433,18 @@ different config file. `devmodels config` shows what is in effect and why.
 - [docs/manual-import.md](docs/manual-import.md) — importing your own observations
 - [docs/known-limitations.md](docs/known-limitations.md)
 - [docs/development.md](docs/development.md) — building, testing, validation, adding a source
+- [docs/validation-case-study.md](docs/validation-case-study.md) — what has been run, where, what it showed and what it does not cover
 - [CONTRIBUTING.md](CONTRIBUTING.md) — what a change has to satisfy
 - [SECURITY.md](SECURITY.md) — reporting a vulnerability, and what is in scope
 - [CHANGELOG.md](CHANGELOG.md) — what each release contains
+
+## Related projects
+
+- [powershell-devin-tools](https://github.com/Tim-Butterfield/powershell-devin-tools)
+  — PreToolUse policy hooks that vet the terminal commands a Devin Local agent
+  proposes before they run. Both projects are independent tools for working
+  with Devin: this one helps choose which model to start a session with, that
+  one guards what the agent does in the session. Neither depends on the other.
 
 ## Licence
 

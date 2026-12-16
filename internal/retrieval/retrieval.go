@@ -96,7 +96,9 @@ func (h *HTTP) Get(ctx context.Context, url string) ([]byte, error) {
 	if h.UserAgent != "" {
 		req.Header.Set("User-Agent", h.UserAgent)
 	}
-	req.Header.Set("Accept", "text/markdown, application/json, text/csv, application/zip, */*")
+	// The Devin models page negotiates on Accept: text/markdown would select its
+	// Markdown alternate, which no longer carries the catalog.
+	req.Header.Set("Accept", "text/html, application/json, text/csv, application/zip, */*")
 
 	client := h.Client
 	if client == nil {

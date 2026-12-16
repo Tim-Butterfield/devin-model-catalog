@@ -1,9 +1,12 @@
 // Package devin reads Devin's published model catalog.
 //
-// The source is https://docs.devin.ai/desktop/models.md, the Markdown
-// alternate of the public models documentation page, listed in the site's
-// /llms.txt index. It embeds the catalog as a JSON array (modelCostData) and
-// presents it through MDX tabs, one per licensing dataset.
+// The source is https://docs.devin.ai/desktop/models, the public models
+// documentation page. The page's MDX source embeds the catalog as an array
+// (modelCostData) and presents it through tabs, one per licensing dataset.
+// The HTML page carries that source in compiled form (compiled.go). The
+// page's Markdown alternate (/desktop/models.md) used to carry it as MDX, and
+// ParsePage still reads that shape, but the alternate now publishes the
+// rendered text only, with an empty price table.
 //
 // Two separate concerns live here:
 //
@@ -37,8 +40,8 @@ import (
 // SourceCode identifies the Devin source.
 const SourceCode = "devin"
 
-// ModelsURL is the Markdown alternate of the models documentation page.
-const ModelsURL = "https://docs.devin.ai/desktop/models.md"
+// ModelsURL is the models documentation page.
+const ModelsURL = "https://docs.devin.ai/desktop/models"
 
 // PublishedContext is the evaluation context of values Devin itself publishes.
 const PublishedContext = "devin_published"
@@ -57,10 +60,10 @@ func Info() sources.Info {
 		Kind:      "builtin",
 		Homepage:  "https://docs.devin.ai/desktop/models",
 		URL:       ModelsURL,
-		Retrieval: "http_markdown",
-		AccessBasis: "Public documentation page read through its Markdown alternate (/desktop/models.md), " +
-			"which the site lists in its /llms.txt index for automated consumers. robots.txt does not disallow " +
-			"the path and the site's Content-Signal permits ai-input. Fetched only when the user runs a refresh.",
+		Retrieval: "http_html",
+		AccessBasis: "Public documentation page, read from the page source its HTML embeds; no script is run. " +
+			"robots.txt does not disallow the path and the site's Content-Signal permits ai-input. " +
+			"Fetched only when the user runs a refresh.",
 		License:     "No license stated; factual catalog and price data read for the user's local reference.",
 		Attribution: "Model names, availability and prices as published by Cognition AI, Inc. at docs.devin.ai.",
 	}
@@ -193,22 +196,41 @@ var (
 	tagAttribute      = regexp.MustCompile(`([A-Za-z_][\w-]*)=(?:"([^"]*)"|\{([^}]*)\})`)
 )
 
-// ParsePage parses the Markdown source. It fails, rather than returning a
-// partial result, when any structure it depends on is missing: a truncated or
-// reshaped page must never look like a smaller valid catalog.
-func ParsePage(md string) (*Page, error) {
+// ParsePage parses the models page: the HTML page with its embedded compiled
+// source, or the page's MDX source. It fails, rather than returning a partial
+// result, when any structure it depends on is missing: a truncated or reshaped
+// page must never look like a smaller valid catalog.
+//
+// SHA256 is the digest of the source the catalog was read from — for the HTML
+// page, its embedded compiled source, which does not change with the HTML
+// around it.
+func ParsePage(doc string) (*Page, error) {
+	md, compiled, err := pageSource(doc)
+	if err != nil {
+		return nil, err
+	}
 	sum := sha256.Sum256([]byte(md))
 	page := &Page{SHA256: hex.EncodeToString(sum[:])}
 
-	records, raws, err := extractModelCostData(md)
+	var records []Record
+	var raws []json.RawMessage
+	if compiled {
+		records, raws, err = extractCompiledCostData(md)
+	} else {
+		records, raws, err = extractModelCostData(md)
+	}
 	if err != nil {
 		return nil, err
 	}
 	page.Records, page.RawRecords = records, raws
 
 	components := map[string]bool{}
-	for _, m := range exportedComponent.FindAllStringSubmatch(md, -1) {
-		components[m[1]] = true
+	if compiled {
+		components = compiledComponents(md)
+	} else {
+		for _, m := range exportedComponent.FindAllStringSubmatch(md, -1) {
+			components[m[1]] = true
+		}
 	}
 	if !components[supportedComponent] {
 		return nil, fmt.Errorf("the page defines no %s component: the source shape has changed or the response is incomplete", supportedComponent)
@@ -230,14 +252,19 @@ func ParsePage(md string) (*Page, error) {
 	}
 	page.Warnings = append(page.Warnings, checkUserFacingFilter(md)...)
 	if components[legacyComponent] {
-		page.Legacy, page.LegacyErr = extractLegacyModels(md)
+		page.Legacy, page.LegacyErr = extractLegacyModels(md, compiled)
 	}
 
 	facts := pageFacts{rowsByTier: map[string]int{}, legacyRows: len(page.Legacy), legacyErr: page.LegacyErr}
 	for _, r := range records {
 		facts.rowsByTier[r.Tier]++
 	}
-	datasets, err := parseDatasets(md, components, facts)
+	var datasets []Dataset
+	if compiled {
+		datasets, err = parseCompiledDatasets(md, components, facts)
+	} else {
+		datasets, err = parseDatasets(md, components, facts)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -286,12 +313,18 @@ func parseDatasets(md string, components map[string]bool, facts pageFacts) ([]Da
 			return nil, fmt.Errorf("a <Tabs> block is never closed: the response is incomplete")
 		}
 		tabs := parseTabs(rest[:end], components, facts)
-		hasData := slices.ContainsFunc(tabs, func(d Dataset) bool { return d.Component != "" })
-		if hasData {
+		if slices.ContainsFunc(tabs, rendersComponent) {
 			blocks = append(blocks, tabs)
 		}
 	}
+	return chooseDatasetBlock(blocks)
+}
 
+func rendersComponent(d Dataset) bool { return d.Component != "" }
+
+// chooseDatasetBlock returns the one tab block that renders catalog components
+// and makes any structural identity two tabs share unselectable.
+func chooseDatasetBlock(blocks [][]Dataset) ([]Dataset, error) {
 	switch len(blocks) {
 	case 0:
 		return nil, fmt.Errorf("no tab block renders a catalog component: the source shape has changed or the response is incomplete")
@@ -582,9 +615,24 @@ func hiddenByPage(r Record) (string, bool) {
 }
 
 var expectedFilterFragments = []string{
-	"model.model_provider === 'MODEL_PROVIDER_UNSPECIFIED'",
+	"model.model_provider==='MODEL_PROVIDER_UNSPECIFIED'",
 	"model.label.includes('[dev]')",
 	"includes('backend only')",
+}
+
+// normaliseCode removes whitespace and writes every quote as a single quote,
+// so the filter reads the same in the MDX source and in its compiled form. It
+// is applied to both sides of a comparison.
+func normaliseCode(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case ' ', '\t', '\r', '\n':
+			return -1
+		case '"', '`':
+			return '\''
+		}
+		return r
+	}, s)
 }
 
 func checkUserFacingFilter(md string) []string {
@@ -593,14 +641,18 @@ func checkUserFacingFilter(md string) []string {
 		return []string{"the page no longer defines its isUserFacing display filter; this version still applies the filter rules it knows"}
 	}
 	end := min(len(md), start+600)
-	body := md[start:end]
+	body := normaliseCode(md[start:end])
 	for _, frag := range expectedFilterFragments {
-		if !strings.Contains(body, frag) {
+		if !strings.Contains(body, normaliseCode(frag)) {
 			return []string{"the page's isUserFacing display filter has changed; this version applies the filter rules it knows, which may no longer match the page"}
 		}
 	}
 	return nil
 }
+
+// enterpriseTiers are the tier codes the page has used for the ACU-billed
+// enterprise dataset.
+var enterpriseTiers = []string{"TEAMS_TIER_DEVIN_ENTERPRISE", "TEAMS_TIER_ENTERPRISE_SAAS"}
 
 func catalogObservations(p *Page, tier, ref string, r Record, v identity.Variant) []sources.Observation {
 	base := sources.Observation{
@@ -628,7 +680,8 @@ func catalogObservations(p *Page, tier, ref string, r Record, v identity.Variant
 	}
 
 	// The page renders Adaptive's enterprise prices as "*": variable per request.
-	variable := r.ModelUID == "adaptive" && tier == "TEAMS_TIER_ENTERPRISE_SAAS"
+	// Its own rule (isAdaptiveEnterprise) names both enterprise tier codes.
+	variable := r.ModelUID == "adaptive" && slices.Contains(enterpriseTiers, tier)
 	if !variable {
 		addPrice(MetricInputPrice, r.InputCostPerMillionUSD, nil)
 		addPrice(MetricOutputPrice, r.OutputCostPerMillionUSD, nil)
@@ -696,7 +749,7 @@ func extractLongContextFamilies(md string) map[string]LongContextRates {
 	out := map[string]LongContextRates{}
 	rest := block[1 : len(block)-1]
 	for {
-		nameStart := strings.IndexAny(rest, "'\"")
+		nameStart := strings.IndexAny(rest, "'\"`")
 		if nameStart == -1 {
 			break
 		}
@@ -735,7 +788,7 @@ func extractLongContextFamilies(md string) map[string]LongContextRates {
 	return out
 }
 
-var stringMapEntry = regexp.MustCompile(`(?m)(?:'([^']+)'|"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))\s*:\s*['"]([^'"]*)['"]`)
+var stringMapEntry = regexp.MustCompile("(?m)(?:'([^']+)'|\"([^\"]+)\"|([A-Za-z_][A-Za-z0-9_]*))\\s*:\\s*['\"`]([^'\"`]*)['\"`]")
 
 // extractStringMap reads a flat JS object literal of string values.
 func extractStringMap(md, marker string) map[string]string {
@@ -769,27 +822,18 @@ func objectBlock(md, marker string) (string, bool) {
 }
 
 // matchBracket returns the index of the bracket closing the one at open,
-// ignoring brackets inside string literals.
+// ignoring brackets inside string literals. A template literal's ${…}
+// substitutions are code, so their brackets are matched as code.
 func matchBracket(s string, open int, opener, closer byte) (int, error) {
 	depth := 0
-	inString := false
-	var quote byte
 	for i := open; i < len(s); i++ {
-		c := s[i]
-		if inString {
-			if c == '\\' {
-				i++
-				continue
-			}
-			if c == quote {
-				inString = false
-			}
-			continue
-		}
-		switch c {
+		switch c := s[i]; c {
 		case '"', '\'', '`':
-			inString = true
-			quote = c
+			end, ok := skipString(s, i)
+			if !ok {
+				return 0, fmt.Errorf("no matching %c for the %c at offset %d", closer, opener, open)
+			}
+			i = end
 		case opener:
 			depth++
 		case closer:
@@ -802,6 +846,27 @@ func matchBracket(s string, open int, opener, closer byte) (int, error) {
 	return 0, fmt.Errorf("no matching %c for the %c at offset %d", closer, opener, open)
 }
 
+// skipString returns the index of the quote closing the string literal that
+// opens at i, or false when it is never closed.
+func skipString(s string, i int) (int, bool) {
+	quote := s[i]
+	for j := i + 1; j < len(s); j++ {
+		switch c := s[j]; {
+		case c == '\\':
+			j++
+		case c == quote:
+			return j, true
+		case quote == '`' && c == '$' && j+1 < len(s) && s[j+1] == '{':
+			end, err := matchBracket(s, j+1, '{', '}')
+			if err != nil {
+				return 0, false
+			}
+			j = end
+		}
+	}
+	return 0, false
+}
+
 // fieldValue returns the string literal assigned to key in an object body, or
 // "" when the key is absent or its value is not a string literal. Only the
 // value directly after the key counts: taking the next quote anywhere would read
@@ -812,7 +877,7 @@ func fieldValue(body, key string) string {
 		return ""
 	}
 	rest := strings.TrimLeft(body[at+len(key)+1:], " \t\r\n")
-	if rest == "" || (rest[0] != '\'' && rest[0] != '"') {
+	if rest == "" || (rest[0] != '\'' && rest[0] != '"' && rest[0] != '`') {
 		return ""
 	}
 	end := strings.IndexByte(rest[1:], rest[0])

@@ -15,18 +15,26 @@ terms change, the collector should be revisited.
 
 | | |
 |---|---|
-| URL | `https://docs.devin.ai/desktop/models.md` |
-| Retrieval | HTTP GET of the Markdown alternate; no browser |
-| Access basis | Public documentation page. The Markdown alternate is listed in the site's `/llms.txt` index for automated consumers. `robots.txt` disallows only `/cdn-cgi/` and `/_next/`, and the site sends `Content-Signal: ai-train=yes, search=yes, ai-input=yes`. The `.md` response also carries `X-Robots-Tag: noindex, nofollow`, which concerns search indexing, not access. |
+| URL | `https://docs.devin.ai/desktop/models` |
+| Retrieval | HTTP GET of the HTML page, reading the page source it embeds; no browser, and no script is run |
+| Access basis | Public documentation page. `robots.txt` disallows only `/cdn-cgi/` and `/_next/`, and carries `Content-Signal: ai-train=yes, search=yes, ai-input=yes` (checked 2026-12-16). |
 | Licence | None stated. Factual catalog and price data, read for the user's local reference. |
 | Attribution | Model names, availability and prices as published by Cognition AI, Inc. at docs.devin.ai. |
 | Provides | Dataset inventory (tabs) and, for the selected dataset, its catalog models and the values below |
 
+The page is written in MDX, and its HTML embeds that source compiled to
+JavaScript (under `compiledSource`). `devmodels` reads only literals from it:
+the catalog array, the components the page exports, and the tabs that render
+them. A value that is not a literal fails the read rather than being guessed.
+The page's Markdown alternate (`/desktop/models.md`) used to carry the MDX
+source itself, and the reader still accepts that shape, but the alternate now
+publishes only the rendered text, with an empty price table.
+
 The page presents its datasets as tabs. Two data shapes are supported.
 
-**Token-priced datasets** (`<ModelCosts data={modelCostData} tier="…" />`,
-currently *Self-serve* and *Enterprise (ACUs)*). Rows come from the
-`modelCostData` JSON array.
+**Token-priced datasets** (the `ModelCosts` component with
+`data: modelCostData` and a `tier`, currently *Self-serve* and
+*Enterprise (ACUs)*). Rows come from the `modelCostData` array.
 
 - Metrics: input, output, cache-read and cache-write token rates; long-context
   threshold and rates (via the page's family mapping); `devin_recommended`.

@@ -6,6 +6,25 @@ for the supported targets and a `SHA256SUMS` file; see
 
 Release history begins with v0.1.0.
 
+## v0.1.2
+
+- **`datasets refresh` works again against Devin's current models page.** The
+  page's Markdown alternate stopped carrying the catalog, so every refresh
+  failed with `modelCostData not found` (exit code 4). The catalog is now read
+  from the page source the HTML page embeds, still without a browser and
+  without running any script, and only from literals: a value that is not a
+  literal fails the read. The earlier shape is still accepted.
+- **The Enterprise (ACUs) dataset has a new identity.** The page now publishes
+  it under the tier code `TEAMS_TIER_DEVIN_ENTERPRISE` rather than
+  `TEAMS_TIER_ENTERPRISE_SAAS`. A catalog selected under the old code is kept
+  untouched, and `refresh` asks you to select the dataset again with
+  `devmodels datasets refresh` and `devmodels use-dataset <id>`. Self-serve and
+  Legacy enterprise (credits) keep their identities.
+- **`github.com/gobwas/ws` is updated to v1.5.0**, which fixes GO-2026-6940,
+  an unbounded memory allocation when reading websocket frames. The module is
+  used only by the optional browser runtime, which talks to a Chrome it
+  launches on your own machine.
+
 ## v0.1.1
 
 Two fixes. Nothing about the catalog, the query semantics, the JSON

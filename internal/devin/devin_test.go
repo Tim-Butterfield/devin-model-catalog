@@ -264,7 +264,7 @@ func TestMalformedLegacyTableOnlyDisablesThatDataset(t *testing.T) {
 func TestLegacyParserRejectsNonLiterals(t *testing.T) {
 	for name, literal := range map[string]string{
 		"spread":        `[{...base, name: "X", credits: "1"}]`,
-		"template":      "[{name: `X`, credits: \"1\"}]",
+		"template":      "[{name: `X ${y}`, credits: \"1\"}]",
 		"duplicate key": `[{name: "X", name: "Y"}]`,
 		"trailing code": `[{name: "X"}].map(f)`,
 	} {

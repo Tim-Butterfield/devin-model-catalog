@@ -29,7 +29,7 @@ type Info struct {
 	Homepage string `json:"homepage,omitempty"`
 	URL      string `json:"url,omitempty"`
 
-	// Retrieval names the mechanism: http_markdown, http_csv_zip, http_csv,
+	// Retrieval names the mechanism: http_html, http_csv_zip, http_csv,
 	// browser_dom, manual_import, ...
 	Retrieval string `json:"retrieval"`
 

@@ -15,11 +15,13 @@ import (
 // The Legacy enterprise (credits) dataset is rendered by the ModelsTable
 // component. Its rows are not JSON: they are a JavaScript array literal
 // (`const allModels = [{ name: "…", icon: windsurfIcon, credits: "9", … }]`)
-// inside the component, in the same Markdown document. It is read here with a
-// strict parser for exactly that literal subset — strings, numbers, booleans,
-// null and bare identifiers — so no JavaScript is executed and no browser is
-// needed. Anything outside that subset makes the dataset unsupported rather
-// than partially read.
+// inside the component, in the same page source. It is read here with a
+// strict parser for exactly that literal subset — strings (quoted, or
+// backtick-quoted without ${…} substitutions), numbers, booleans, null and bare
+// identifiers — so no JavaScript is executed and no browser is needed.
+// Anything outside that subset makes the dataset unsupported rather than
+// partially read. The same parser reads the catalog array of the compiled page
+// (compiled.go).
 
 // legacyComponent renders the legacy credits table.
 const legacyComponent = "ModelsTable"
@@ -90,7 +92,17 @@ func (e LegacyEntry) rawJSON() string {
 		case jsString:
 			v, _ := json.Marshal(f.Value.Text)
 			sb.Write(v)
-		case jsNumber, jsBool, jsNull:
+		case jsNumber:
+			// JavaScript accepts numbers JSON does not, such as .15; those are
+			// re-rendered from their value.
+			if json.Valid([]byte(f.Value.Text)) {
+				sb.WriteString(f.Value.Text)
+			} else {
+				v, _ := strconv.ParseFloat(f.Value.Text, 64)
+				n, _ := json.Marshal(v)
+				sb.Write(n)
+			}
+		case jsBool, jsNull:
 			sb.WriteString(f.Value.Text)
 		case jsIdentifier:
 			v, _ := json.Marshal(map[string]string{"js_identifier": f.Value.Text})
@@ -103,14 +115,20 @@ func (e LegacyEntry) rawJSON() string {
 
 // extractLegacyModels reads the allModels literal of the ModelsTable
 // component. It returns (nil, nil) when the page defines no such component.
-func extractLegacyModels(md string) ([]LegacyEntry, error) {
-	start := strings.Index(md, "export const "+legacyComponent)
+// In the Markdown source the component is an `export const`; in the compiled
+// source it is a plain `const`, followed by the page's own content function.
+func extractLegacyModels(src string, compiled bool) ([]LegacyEntry, error) {
+	marker, next := "export const "+legacyComponent, "\nexport const "
+	if compiled {
+		marker, next = "const "+legacyComponent+"=", "function _createMdxContent"
+	}
+	start := strings.Index(src, marker)
 	if start == -1 {
 		return nil, nil
 	}
-	body := md[start:]
-	if next := strings.Index(body[1:], "\nexport const "); next != -1 {
-		body = body[:next+1]
+	body := src[start:]
+	if end := strings.Index(body[1:], next); end != -1 {
+		body = body[:end+1]
 	}
 	rel := strings.Index(body, "const allModels")
 	if rel == -1 {
@@ -130,16 +148,17 @@ func extractLegacyModels(md string) ([]LegacyEntry, error) {
 	if after := strings.TrimLeft(body[end+1:], " \t\r\n"); after != "" && strings.IndexByte(".[(?+-*/%&|<>=!,", after[0]) >= 0 {
 		return nil, fmt.Errorf("allModels is not a plain array literal (followed by %q)", after[:min(len(after), 12)])
 	}
-	return parseJSObjectArray(body[open : end+1])
+	return parseJSObjectArray(body[open:end+1], "allModels")
 }
 
 type jsParser struct {
-	s string
-	i int
+	s    string
+	i    int
+	name string
 }
 
 func (p *jsParser) fail(format string, args ...any) error {
-	return fmt.Errorf("allModels literal at offset %d: %s", p.i, fmt.Sprintf(format, args...))
+	return fmt.Errorf("%s literal at offset %d: %s", p.name, p.i, fmt.Sprintf(format, args...))
 }
 
 func (p *jsParser) ws() {
@@ -164,8 +183,10 @@ func (p *jsParser) expect(c byte) error {
 	return nil
 }
 
-func parseJSObjectArray(s string) ([]LegacyEntry, error) {
-	p := &jsParser{s: s}
+// parseJSObjectArray reads an array of object literals; name identifies the
+// array in errors.
+func parseJSObjectArray(s, name string) ([]LegacyEntry, error) {
+	p := &jsParser{s: s, name: name}
 	if err := p.expect('['); err != nil {
 		return nil, err
 	}
@@ -254,10 +275,10 @@ func (p *jsParser) key() (string, error) {
 func (p *jsParser) value() (jsValue, error) {
 	c := p.peek()
 	switch {
-	case c == '"' || c == '\'':
+	case c == '"' || c == '\'' || c == '`':
 		s, err := p.quoted()
 		return jsValue{Kind: jsString, Text: s}, err
-	case c == '-' || (c >= '0' && c <= '9'):
+	case c == '-' || c == '.' || (c >= '0' && c <= '9'):
 		start := p.i
 		for p.i < len(p.s) && strings.IndexByte("0123456789.eE+-", p.s[p.i]) >= 0 {
 			p.i++
@@ -294,13 +315,15 @@ func (p *jsParser) quoted() (string, error) {
 		case c == quote:
 			p.i++
 			return sb.String(), nil
+		case quote == '`' && c == '$' && p.i+1 < len(p.s) && p.s[p.i+1] == '{':
+			return "", p.fail("a template substitution is not a literal value")
 		case c == '\\':
 			if p.i+1 >= len(p.s) {
 				return "", p.fail("unterminated escape")
 			}
 			next := p.s[p.i+1]
 			switch next {
-			case '"', '\'', '\\', '/':
+			case '"', '\'', '\\', '/', '`', '$':
 				sb.WriteByte(next)
 			case 'n':
 				sb.WriteByte('\n')

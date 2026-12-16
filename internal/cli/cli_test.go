@@ -37,7 +37,7 @@ func newRunner(t *testing.T) *runner {
 			"HOME":             dir,
 		},
 		fetch: &retrieval.Static{Bodies: map[string][]byte{
-			devin.ModelsURL:  []byte(testfixtures.DevinPage()),
+			devin.ModelsURL:  []byte(testfixtures.DevinHTMLPage()),
 			epoch.ArchiveURL: testfixtures.DefaultEpochArchive(),
 			bfcl.DataURL:     []byte(testfixtures.BFCLCSV),
 		}, Errors: map[string]error{}},

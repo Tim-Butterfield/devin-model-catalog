@@ -41,7 +41,7 @@ func service(t *testing.T, refreshed bool) *app.Service {
 	t.Helper()
 	ctx := context.Background()
 	fetch := &retrieval.Static{Bodies: map[string][]byte{
-		devin.ModelsURL:  []byte(testfixtures.DevinPage()),
+		devin.ModelsURL:  []byte(testfixtures.DevinHTMLPage()),
 		epoch.ArchiveURL: testfixtures.DefaultEpochArchive(),
 		bfcl.DataURL:     []byte(testfixtures.BFCLCSV),
 	}}
